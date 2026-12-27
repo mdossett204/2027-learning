@@ -1,5 +1,5 @@
 import asyncio
-from typing import List
+from typing import List, Dict
 
 from httpx import AsyncClient
 from mcp.server import MCPServer
@@ -8,7 +8,7 @@ mcp = MCPServer("pkg-vulncheck")
 osdev_url: str = "https://api.osv.dev/v1/query"
 
 @mcp.tool()
-async def check_package(ecosystem:str, name:str, version: str) -> List[str]:
+async def check_package(ecosystem:str, name:str, version: str) -> List[Dict]:
     """Queries the OSV.dev API for known vulnerabilities in a specific package version.
 
     Args:
@@ -39,6 +39,6 @@ async def check_package(ecosystem:str, name:str, version: str) -> List[str]:
 
 
 if __name__ == "__main__":
-    result = asyncio.run(check_package("PyPI", "httpx", "0.19.0"))
-    print(result)
-    # mcp.run()
+    # result = asyncio.run(check_package("PyPI", "httpx", "0.19.0"))
+    # print(result)
+    mcp.run()
