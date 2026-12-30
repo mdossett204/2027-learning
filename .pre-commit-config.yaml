@@ -1,0 +1,77 @@
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+
+repos:
+  # General hygiene for the whole repo
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+      - id: detect-private-key
+
+  # Secret scanning over staged changes
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.9.0
+    hooks:
+      - id: gitleaks
+
+  # Commit message format (Conventional Commits), checked on commit-msg
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.5.0
+    hooks:
+      - id: conventional-pre-commit
+        stages: [commit-msg]
+        args: [feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert]
+
+  # pkg-vulncheck: tools run through uv so versions come from uv.lock
+  - repo: local
+    hooks:
+      - id: pkg-vulncheck-ruff-format
+        name: ruff format (pkg-vulncheck)
+        entry: uv run --project mcp/servers/pkg-vulncheck ruff format
+        language: system
+        types: [python]
+        files: ^mcp/servers/pkg-vulncheck/
+
+      - id: pkg-vulncheck-ruff-check
+        name: ruff check, incl. security rules (pkg-vulncheck)
+        entry: uv run --project mcp/servers/pkg-vulncheck ruff check --fix
+        language: system
+        types: [python]
+        files: ^mcp/servers/pkg-vulncheck/
+
+      - id: pkg-vulncheck-mypy
+        name: mypy, src and tests (pkg-vulncheck)
+        entry: sh -c 'cd mcp/servers/pkg-vulncheck && exec uv run mypy'
+        language: system
+        pass_filenames: false
+        types: [python]
+        files: ^mcp/servers/pkg-vulncheck/
+
+      - id: pkg-vulncheck-uv-lock
+        name: uv lock is in sync with pyproject.toml (pkg-vulncheck)
+        entry: sh -c 'cd mcp/servers/pkg-vulncheck && exec uv lock --check'
+        language: system
+        pass_filenames: false
+        files: ^mcp/servers/pkg-vulncheck/(pyproject\.toml|uv\.lock)$
+
+      # Slower checks run on push, not on every commit
+      - id: pkg-vulncheck-pytest
+        name: pytest with coverage (pkg-vulncheck)
+        entry: sh -c 'cd mcp/servers/pkg-vulncheck && exec uv run pytest'
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+        files: ^mcp/servers/pkg-vulncheck/
+
+      - id: pkg-vulncheck-uv-audit
+        name: uv audit for known vulnerabilities (pkg-vulncheck)
+        entry: sh -c 'cd mcp/servers/pkg-vulncheck && exec uv audit --preview-features audit-command'
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+        files: ^mcp/servers/pkg-vulncheck/(pyproject\.toml|uv\.lock)$
