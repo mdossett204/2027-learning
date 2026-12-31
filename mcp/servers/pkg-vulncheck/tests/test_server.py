@@ -12,7 +12,8 @@ import httpx
 import pytest
 
 from pkg_vulncheck import server
-from pkg_vulncheck.server import PackageResult, VulnResult
+from pkg_vulncheck.models import PackageResult, VulnResult, _normalize_pkg_name
+from pkg_vulncheck.pkg_tools import OSV_URL
 
 OSV_VULN_FIXED = {
     "id": "GHSA-aaaa-bbbb-cccc",
@@ -103,6 +104,50 @@ def test_fixed_version_ignores_other_ecosystems() -> None:
     assert result.fixed_version is None
 
 
+OSV_VULN_PYPI_NORMALIZED = {
+    "id": "GHSA-typing-ext",
+    "summary": "Name stored with hyphens",
+    "affected": [
+        {
+            "package": {"name": "typing-extensions", "ecosystem": "PyPI"},
+            "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "4.12.0"}]}],
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("PyYAML", "pyyaml"),
+        ("Jinja2", "jinja2"),
+        ("typing_extensions", "typing-extensions"),
+        ("Typing_Extensions", "typing-extensions"),
+        ("typing.extensions", "typing-extensions"),
+        ("typing--extensions", "typing-extensions"),
+        ("zope.interface", "zope-interface"),
+        ("ruamel.yaml", "ruamel-yaml"),
+        ("foo_.bar", "foo-bar"),
+        ("httpx", "httpx"),
+    ],
+)
+def test_normalize_pkg_name(raw: str, expected: str) -> None:
+    assert _normalize_pkg_name(raw) == expected
+
+
+@pytest.mark.parametrize("query", ["typing-extensions", "typing_extensions", "Typing.Extensions"])
+def test_fixed_version_matches_normalized_name(query: str) -> None:
+    result = VulnResult.model_validate(OSV_VULN_PYPI_NORMALIZED, context=_context(query, "PyPI"))
+
+    assert result.fixed_version == "4.12.0"
+
+
+def test_fixed_version_matches_ecosystem_case_insensitively() -> None:
+    result = VulnResult.model_validate(OSV_VULN_FIXED, context=_context("httpx", "pypi"))
+
+    assert result.fixed_version == "0.23.0"
+
+
 def test_missing_optional_fields_default_to_none_or_empty() -> None:
     bare = {"id": "OSV-1"}
 
@@ -154,7 +199,7 @@ def test_check_package_sends_expected_query(monkeypatch: pytest.MonkeyPatch) -> 
     assert len(seen) == 1
     request = seen[0]
     assert request.method == "POST"
-    assert str(request.url) == server.OSDEV_URL
+    assert str(request.url) == OSV_URL
     assert json.loads(request.content) == {
         "version": "1.3.0",
         "package": {"name": "left-pad", "ecosystem": "npm"},
