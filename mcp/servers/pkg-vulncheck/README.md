@@ -38,10 +38,10 @@ To add a dependency, use `uv add <package>`. This updates both `pyproject.toml` 
 
 ## Tool: `check_package`
 
-| Argument    | Type  | Description                                                                   |
-|-------------|-------|-------------------------------------------------------------------------------|
-| `ecosystem` | `str` | Case-sensitive ecosystem name, such as `PyPI`, `npm`, or `Go`.                |
-| `name`      | `str` | Exact package name within that ecosystem.                                     |
+| Argument    | Type  | Description                                                                    |
+|-------------|-------|--------------------------------------------------------------------------------|
+| `ecosystem` | `str` | Case-sensitive ecosystem name, such as `PyPI`, `npm`, or `Go`.                 |
+| `name`      | `str` | Exact package name within that ecosystem.                                      |
 | `version`   | `str` | A specific resolved version, such as `2.4.1`. Version ranges are not accepted. |
 
 ### Result
@@ -72,15 +72,32 @@ The tool returns a `PackageResult`. The example below is illustrative, with plac
 
 HTTP errors from OSV (4xx and 5xx) and network errors or timeouts are raised, not caught.
 
+## Reading dependency files
+
+`pkg_vulncheck.pkg_tools.load_file(path)` reads a dependency file and returns `(ecosystem, packages)`. `packages` is a list of `LockedPackage(name, version)` models. The file type is chosen from the file name:
+
+| File                 | Ecosystem | What is read                                                                                                  |
+|----------------------|-----------|---------------------------------------------------------------------------------------------------------------|
+| `package-lock.json`  | `npm`     | Every installed copy, including nested ones. Lockfile v1, v2 and v3 are supported.                             |
+| `Pipfile.lock`       | `PyPI`    | `default` and `develop` sections. Entries with no version (git or editable) are skipped.                       |
+| `uv.lock`            | `PyPI`    | Every `[[package]]` entry with a version. The project's own entry (`editable` or `virtual` source) is skipped. |
+| `requirements.txt`   | `PyPI`    | Only `name==version` pins. Comments, markers, extras, hash options and option lines such as `-r` are ignored.  |
+
+Other file names raise `ValueError`. This helper is not yet exposed as an MCP tool.
+
 ## Project layout
 
 ```
-pyproject.toml          # project metadata, dependencies, and the pkg-vulncheck script
-uv.lock                 # locked dependency versions
-.python-version         # pins Python 3.14
+pyproject.toml              # project metadata, dependencies, and the pkg-vulncheck script
+uv.lock                     # locked dependency versions
+.python-version             # pins Python 3.14
 src/pkg_vulncheck/
-  server.py             # MCPServer instance, the check_package tool, and Pydantic models
-tests/                  # empty for now
+  server.py                 # MCPServer instance and the check_package tool
+  models.py                 # Pydantic models: VulnResult, PackageResult, LockedPackage
+  pkg_tools.py              # OSV.dev query and dependency-file readers (load_file)
+tests/
+  test_server.py            # check_package and VulnResult tests, with OSV.dev mocked
+  test_pkg_tools.py         # dependency-file reader tests
 ```
 
 ## Lint, format, type check, and security
@@ -109,7 +126,7 @@ uv run --project mcp/servers/pkg-vulncheck pre-commit install
 
 ## Testing
 
-Tests are in `tests/test_server.py`. They mock OSV.dev, so they run offline:
+The tests mock OSV.dev and use inline or temporary files, so they run offline:
 
 ```bash
 uv run pytest

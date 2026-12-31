@@ -8,12 +8,15 @@ A personal learning repo. MCP (Model Context Protocol) servers live under `mcp/s
 
 ## pkg-vulncheck (`mcp/servers/pkg-vulncheck/`)
 
-A stdio MCP server built on the `mcp` Python SDK v2 (`from mcp.server import MCPServer`, tools registered with `@mcp.tool()`). It is packaged with uv: the code lives in `src/pkg_vulncheck/server.py`, and `pyproject.toml` defines the `pkg-vulncheck` console script (`pkg_vulncheck.server:main`) and the build backend (`uv_build`).
+A stdio MCP server built on the `mcp` Python SDK v2 (`from mcp.server import MCPServer`, tools registered with `@mcp.tool()`). It is packaged with uv: the code lives in `src/pkg_vulncheck/`, where `server.py` holds the MCP tool, `models.py` the Pydantic models, and `pkg_tools.py` the OSV.dev query and the dependency-file readers. `pyproject.toml` defines the `pkg-vulncheck` console script (`pkg_vulncheck.server:main`) and the build backend (`uv_build`).
 
 It exposes one tool, `check_package(ecosystem, name, version) -> PackageResult`, which POSTs to the OSV.dev query API (`https://api.osv.dev/v1/query`) with `httpx.AsyncClient`. The response is validated into Pydantic models:
 
 - `VulnResult`: `vuln_id`, `vuln_summary`, `aliases`, `severity`, `fixed_version`. A `model_validate` `before` hook flattens each raw OSV entry and picks the `fixed` event for the matching package name and ecosystem.
 - `PackageResult`: `package`, `ecosystem`, `version`, `count`, `vulnerabilities` (a list of `VulnResult`). `count` is `0` and `vulnerabilities` is empty when there are no known vulnerabilities.
+- `LockedPackage`: `name`, `version`. Returned by the dependency-file readers.
+
+`pkg_tools.load_file(path)` is the public entry point for reading `package-lock.json`, `Pipfile.lock`, `uv.lock` and `requirements.txt`. The per-format `_parse_*` helpers stay private. `uv.lock` returns every `[[package]]` entry with a version, skipping the project itself (`editable` or `virtual` source), and does no platform or fork filtering.
 
 HTTP errors propagate through `raise_for_status()` and are not caught.
 
@@ -47,7 +50,7 @@ uv audit --preview-features audit-command   # known vulnerabilities in locked de
 
 ### Tests and coverage
 
-Tests live in `tests/test_server.py`. They mock OSV.dev with `httpx.MockTransport`, so they never hit the network. Run them with `uv run pytest`. The default options in `pyproject.toml` also report coverage. pytest fails if coverage drops below 90% (`fail_under`), and branch coverage is on. `assert` is allowed in tests only (`S101` is ignored for `tests/**`).
+Tests live in `tests/test_server.py` (the tool and `VulnResult`) and `tests/test_pkg_tools.py` (the dependency-file readers). They mock OSV.dev with `httpx.MockTransport`, so they never hit the network. Run them with `uv run pytest`. The default options in `pyproject.toml` also report coverage. pytest fails if coverage drops below 90% (`fail_under`), and branch coverage is on. `assert` is allowed in tests only (`S101` is ignored for `tests/**`).
 
 ### Git hooks
 
