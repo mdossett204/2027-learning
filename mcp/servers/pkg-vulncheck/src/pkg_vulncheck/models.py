@@ -88,3 +88,10 @@ class PackageResult(BaseModel):
     vulnerabilities: list[VulnResult] = Field(
         default_factory=list, description="A list of each vulnerability."
     )
+
+
+class LockedPackage(BaseModel):
+    """One package version pinned by a dependency file."""
+
+    name: str = Field(description="Package name as written in the dependency file.")
+    version: str = Field(description="Exact version string from the dependency file.")

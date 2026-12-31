@@ -92,7 +92,6 @@ def test_fixed_version_is_none_when_no_fixed_event() -> None:
 
 
 def test_fixed_version_ignores_other_packages() -> None:
-    # The fixed event belongs to httpx, so a lookup for another package must not pick it up.
     result = VulnResult.model_validate(OSV_VULN_FIXED, context=_context("requests", "PyPI"))
 
     assert result.fixed_version is None
@@ -231,7 +230,6 @@ def test_check_package_raises_on_network_error(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_preprocess_passes_through_entry_without_id() -> None:
-    # Entries without an OSV id are not flattened, so no fields are filled from them.
     result = VulnResult.model_validate({"summary": "ignored"}, context=_context())
 
     assert result.vuln_id is None
