@@ -1,6 +1,8 @@
+import asyncio
 import json
 import tomllib
 from collections.abc import Callable
+from contextlib import nullcontext
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -186,7 +188,11 @@ def load_file(file_path: str | Path) -> tuple[str, list[LockedPackage]]:
 
 
 async def get_package_result(
-    client: AsyncClient, ecosystem: str, name: str, version: str
+    client: AsyncClient,
+    ecosystem: str,
+    name: str,
+    version: str,
+    sem: asyncio.Semaphore | None = None,
 ) -> PackageResult:
     """Queries the OSV.dev API for known vulnerabilities in a specific package version.
 
@@ -197,6 +203,8 @@ async def get_package_result(
         ecosystem: Case-sensitive package ecosystem name (e.g., "PyPI", "npm", "Go").
         name: Exact name of the package within the specified ecosystem.
         version: Specific resolved version string (e.g., "2.4.1"), not a version range.
+        sem: Optional semaphore shared across concurrent calls to cap how many
+        OSV requests run at once. If None, the request runs without a limit.
 
     Returns:
         A PackageResult object containing package name, ecosystem, version, along with
@@ -214,9 +222,9 @@ async def get_package_result(
             "ecosystem": ecosystem,
         },
     }
-
-    response = await client.post(OSV_URL, json=payload)
-    response.raise_for_status()
+    async with sem if sem is not None else nullcontext():
+        response = await client.post(OSV_URL, json=payload)
+        response.raise_for_status()
 
     vuln_results = [
         VulnResult.model_validate(vuln, context={"name": name, "ecosystem": ecosystem})

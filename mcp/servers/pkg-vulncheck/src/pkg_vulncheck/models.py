@@ -95,3 +95,14 @@ class LockedPackage(BaseModel):
 
     name: str = Field(description="Package name as written in the dependency file.")
     version: str = Field(description="Exact version string from the dependency file.")
+
+
+class ScanResult(BaseModel):
+    """The manifest scan results after going over manifest files such as uv.lock."""
+
+    packages: list[PackageResult] = Field(
+        default_factory=list,
+        description="Packages that have at least one known vulnerability.",
+    )
+    source: str = Field(description="The manifest file path that was scanned.")
+    total_checked: int = Field(ge=0, description="The total number of packages scanned.")

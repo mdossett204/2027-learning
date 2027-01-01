@@ -6,14 +6,16 @@ The OSV.dev API is mocked with httpx.MockTransport, so these tests never touch t
 import asyncio
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from pkg_vulncheck import server
-from pkg_vulncheck.models import PackageResult, VulnResult, _normalize_pkg_name
-from pkg_vulncheck.pkg_tools import OSV_URL
+from pkg_vulncheck.models import PackageResult, ScanResult, VulnResult, _normalize_pkg_name
+from pkg_vulncheck.pkg_tools import OSV_URL, get_package_result
 
 OSV_VULN_FIXED = {
     "id": "GHSA-aaaa-bbbb-cccc",
@@ -234,6 +236,179 @@ def test_preprocess_passes_through_entry_without_id() -> None:
 
     assert result.vuln_id is None
     assert result.vuln_summary is None
+
+
+# --- get_package_result with a semaphore -------------------------------------
+
+
+def test_get_package_result_accepts_semaphore() -> None:
+    async def run() -> PackageResult:
+        sem = asyncio.Semaphore(1)
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"vulns": [OSV_VULN_FIXED]})
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await get_package_result(client, "PyPI", "httpx", "0.19.0", sem=sem)
+
+    result = asyncio.run(run())
+
+    assert result.count == 1
+    assert result.vulnerabilities[0].fixed_version == "0.23.0"
+
+
+def test_get_package_result_releases_semaphore_on_http_error() -> None:
+    async def run() -> asyncio.Semaphore:
+        sem = asyncio.Semaphore(1)
+        transport = httpx.MockTransport(lambda request: httpx.Response(500, json={}))
+        async with httpx.AsyncClient(transport=transport) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await get_package_result(client, "PyPI", "httpx", "0.19.0", sem=sem)
+        return sem
+
+    sem = asyncio.run(run())
+
+    assert not sem.locked()
+
+
+# --- ScanResult ---------------------------------------------------------------
+
+
+def test_scan_result_rejects_negative_total_checked() -> None:
+    with pytest.raises(ValidationError):
+        ScanResult(packages=[], source="uv.lock", total_checked=-1)
+
+
+# --- scan_manifest ------------------------------------------------------------
+
+
+def _osv_by_package(
+    vulnerable: dict[str, list[dict[str, Any]]],
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Return OSV vulns for package names in ``vulnerable`` and no vulns for any other."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        name = json.loads(request.content)["package"]["name"]
+        return httpx.Response(200, json={"vulns": vulnerable.get(name, [])})
+
+    return handler
+
+
+def test_scan_manifest_returns_only_vulnerable_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text("httpx==0.19.0\nrequests==2.31.0\nclick==8.1.7\n", encoding="utf-8")
+    _use_mock_osv(monkeypatch, _osv_by_package({"httpx": [OSV_VULN_FIXED, OSV_VULN_NO_FIX]}))
+
+    result = asyncio.run(server.scan_manifest(str(path)))
+
+    assert isinstance(result, ScanResult)
+    assert result.source == str(path)
+    assert result.total_checked == 3
+    assert len(result.packages) == 1
+    assert result.packages[0].package == "httpx"
+    assert result.packages[0].version == "0.19.0"
+    assert result.packages[0].count == 2
+
+
+def test_scan_manifest_clean_manifest_has_no_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "uv.lock"
+    path.write_text(
+        '[[package]]\nname = "httpx"\nversion = "0.28.1"\n\n'
+        '[[package]]\nname = "click"\nversion = "8.1.7"\n',
+        encoding="utf-8",
+    )
+    _use_mock_osv(monkeypatch, _osv_by_package({}))
+
+    result = asyncio.run(server.scan_manifest(str(path)))
+
+    assert result.packages == []
+    assert result.total_checked == 2
+
+
+def test_scan_manifest_queries_with_manifest_ecosystem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "package-lock.json"
+    path.write_text(
+        json.dumps({"packages": {"node_modules/left-pad": {"version": "1.3.0"}}}),
+        encoding="utf-8",
+    )
+    seen = _use_mock_osv(monkeypatch, _osv_by_package({}))
+
+    asyncio.run(server.scan_manifest(str(path)))
+
+    assert [json.loads(request.content) for request in seen] == [
+        {"version": "1.3.0", "package": {"name": "left-pad", "ecosystem": "npm"}}
+    ]
+
+
+def test_scan_manifest_empty_file_sends_no_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text("", encoding="utf-8")
+    seen = _use_mock_osv(monkeypatch, _osv_by_package({}))
+
+    result = asyncio.run(server.scan_manifest(str(path)))
+
+    assert result == ScanResult(packages=[], source=str(path), total_checked=0)
+    assert seen == []
+
+
+def test_scan_manifest_rejects_unsupported_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "poetry.lock"
+    path.write_text("", encoding="utf-8")
+    seen = _use_mock_osv(monkeypatch, _osv_by_package({}))
+
+    with pytest.raises(ValueError, match="Unsupported dependency file"):
+        asyncio.run(server.scan_manifest(str(path)))
+    assert seen == []
+
+
+def test_scan_manifest_propagates_http_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text("httpx==0.28.1\n", encoding="utf-8")
+    _use_mock_osv(monkeypatch, lambda request: httpx.Response(500, json={}))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(server.scan_manifest(str(path)))
+
+
+def test_scan_manifest_limits_concurrent_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "requirements.txt"
+    path.write_text("".join(f"pkg{i}==1.0.0\n" for i in range(8)), encoding="utf-8")
+    monkeypatch.setattr(server, "MAX_CONCURRENT_SCANS", 2)
+    in_flight = 0
+    peak = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        server,
+        "AsyncClient",
+        lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
+    )
+
+    result = asyncio.run(server.scan_manifest(str(path)))
+
+    assert result.total_checked == 8
+    assert peak == 2
 
 
 def test_main_starts_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
